@@ -46,18 +46,18 @@ DOCUMENTATION = '''
     requirements:
       - set as rlo_cb in configuration
     options:
-      rlo_display_fqdn:
+      rlo_display_fqcn:
         description: 
-          - Whether to strip an action's FQDN.
+          - Whether to strip an action's FQCN.
           - V(full): Display the action name as received.
           - V(abbreviated): C(ansible.builtin.debug) -> C(a.b.debug).
           - V(stripped): C(ansible.builtin.debug) -> C(debug).
         choices: [full, abbreviated, stripped]
         default: stripped
         env:
-          - name: RLO_DISPLAY_FQDN
+          - name: RLO_DISPLAY_FQCN
         vars:
-          - name: rlo_display_fqdn
+          - name: rlo_display_fqcn
         type: string
       rlo_transformer:
         description: A transformer function applied before printing values to the terminal.
@@ -615,17 +615,17 @@ class CallbackModule(CallbackBase):
             self._print_single_diff(result._result)
 
     def _format_task_name(self, task):
-        fqdn_display = self.get_option("rlo_display_fqdn")
+        fqcn_display = self.get_option("rlo_display_fqcn")
         action = task.action
 
-        if fqdn_display == "full":
+        if fqcn_display == "full":
             # No transform is needed
             pass
-        elif fqdn_display == "stripped":
-            # Keep the last part of the FQDN
+        elif fqcn_display == "stripped":
+            # Keep the last part of the fqcn
             action = action.split(".")[-1]
-        elif fqdn_display == "abbreviated":
-            # Abbreivate the FQDN, *a la* Java's loggers package name shortening
+        elif fqcn_display == "abbreviated":
+            # Abbreivate the fqcn, *a la* Java's loggers package name shortening
             split_action = action.split(".")
             last_part = split_action.pop()
 
@@ -635,7 +635,7 @@ class CallbackModule(CallbackBase):
                     action += part[0] + "."
             action += last_part
         else:
-            raise ValueError("`rlo_display_fqdn` option is not recognized!")
+            raise ValueError("`rlo_display_fqcn` option is not recognized!")
 
 
         if task.name:
