@@ -2,6 +2,7 @@ from collections.abc import Sequence
 import curses
 import datetime
 import json
+import logging
 import os
 import pathlib
 import re
@@ -14,11 +15,13 @@ import yaml
 
 from ansible_collections.midnya.rlo.plugins.module_utils.transformers import init_transformer, get_transform_callback
 
+from ansible import constants as C
 from ansible.executor.task_result import TaskResult
 from ansible.inventory.host import Host
 from ansible.module_utils.common.text.converters import to_text
 from ansible.parsing.yaml.dumper import AnsibleDumper
 from ansible.plugins.callback import CallbackBase, strip_internal_keys, module_response_deepcopy
+from ansible.utils.display import color_to_log_level
 
 from rich import box
 from rich.console import Group
@@ -59,6 +62,15 @@ DOCUMENTATION = '''
         vars:
           - name: rlo_display_fqcn
         type: string
+      rlo_print_exceptions:
+        description:
+          - Whether to print exceptions no matter the verbosity level
+        default: true
+        env:
+          - name: RLO_PRINT_EXCEPTIONS
+        vars:
+          - name: rlo_print_exceptions
+        type: bool
       rlo_transformer:
         description: A transformer function applied before printing values to the terminal.
             Formatted as "<module>/<class_name>". If "<module>" is empty, `rlo.transformers` is used.
@@ -176,6 +188,8 @@ def transform_dict(data, callback):
         return f"<RLO error - unrecognized type - {type(data)}>"
 
 
+UNAVAILABLE_TRACEBACK="(traceback unavailable)"
+
 class CallbackModule(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_TYPE = 'stdout'
@@ -208,6 +222,8 @@ class CallbackModule(CallbackBase):
         self._should_print_role = False
         self._start_time = datetime.datetime.now()
 
+        self._display_was_proxied = False
+
         self._interactive = bool(int(os.environ.get('RLO_FORCE_INTERACTIVE', "1")))
         enable_timer = bool(int(os.environ.get('RLO_ENABLE_TIMER', "1")))
 
@@ -217,7 +233,6 @@ class CallbackModule(CallbackBase):
             "rlo.task.log.unreachable": "red",
             "rlo.task.log.retried": "bright_black",
             "rlo.task.log.skipped": "blue",
-
             "rlo.task.log.task_path": "bright_black",
 
             "rlo.task.result.ok": "green",
@@ -225,6 +240,13 @@ class CallbackModule(CallbackBase):
             "rlo.task.result.failed": "red",
             "rlo.task.result.unreachable": "red",
             "rlo.task.result.skipped": "blue",
+
+            "rlo.display.verbose": "blue",
+            "rlo.display.debug": "blue",
+            "rlo.display.info": "blue",
+            "rlo.display.deprecated": "blue bold",
+            "rlo.display.warning": "yellow bold",
+            "rlo.display.error": "red bold",
 
             "rlo.time": "green",
             "progress.elapsed": "green italic",
@@ -275,6 +297,8 @@ class CallbackModule(CallbackBase):
 
         if self._interactive:
             self._live.start()
+
+        self._proxy_display()
 
     def __del__(self):
         try:
@@ -362,13 +386,89 @@ class CallbackModule(CallbackBase):
         message = f"[italic][bold]notified[/bold] - {task_desc} [/italic]"
         self._log(message)
 
+    def _guess_style(self, caplevel, color) -> str:
+            level = ""
+            if caplevel is None:
+                try:
+                    ansible_level = color_to_log_level[color]
+                    if ansible_level == logging.INFO:
+                        level = "info"
+                    elif ansible_level == logging.WARNING:
+                        level = "warning"
+                    elif ansible_level == logging.ERROR:
+                        level = "error"
+                    elif ansible_level == logging.DEBUG:
+                        level = "debug"
+                    else:
+                        raise Exception("Invalid ansible_level received from color_to_log_level: %s" % ansible_level)
+                except KeyError:
+                    raise Exception("Invalid color supplied to display: %s" % color)
+
+            elif caplevel == 0:
+                level = "info"
+            elif caplevel > 0:
+                level = "verbose"
+            elif caplevel == -1:
+                level = "error"
+            elif caplevel == -2:
+                level = "warning"
+            elif caplevel == -3:
+                level = "debug"
+
+            return f"rlo.display.{level}"
+
+    # This is a massive hack to "steal back" control of the terminal from Ansible.
+    # Some processes will call methods from `Display` and never inform the stdout callback plugin.
+    # This isn't great for RLO for many reasons; I see no better alternatives than
+    # monkeypatching `Display` until an API is provided to stdout callback plugins.
+    def _proxy_display(self):
+        if self._display_was_proxied or not hasattr(self._display, "display"):
+            self._display_warning("RLO: Did not setup proxy display")
+            return
+
+        self._orig_display_method = self._display.display
+
+        def proxied_display(msg, color=None, stderr=False, screen_only=False, log_only=False, newline=True, caplevel=None):
+            if self._display._final_q:
+                return self._orig_display_method(msg, color=color, stderr=stderr, screen_only=screen_only, log_only=log_only, newline=newline, caplevel=caplevel)
+
+            if not log_only:
+                style = self._guess_style(caplevel, color)
+                self._log(f"[{style}]{escape(msg)}[/{style}]")
+
+            if not screen_only:
+                self._orig_display_method(msg, color=color, stderr=stderr, screen_only=False, log_only=True, newline=newline, caplevel=caplevel)
+
+        self._display.display = proxied_display
+        self._display_was_proxied = True
+
+    def _display_deprecated(self, deprecated):
+        self._log(f"[rlo.display.deprecated][DEPRECATED]: {escape(deprecated)}[/rlo.display.deprecated]")
+
+    def _display_warning(self, warning):
+        self._log(f"[rlo.display.warning][WARNING]: {escape(warning)}[/rlo.display.warning]")
+
+    def _display_error(self, error):
+        self._log(f"[rlo.display.error][ERROR]: {escape(error)}[/rlo.display.error]")
+
     # We are either asked to display skipped hosts, or the run is verbose enough (-vvv)
     def _should_log_skipped_task(self, result):
-        return self.get_option('display_skipped_hosts') or self._run_is_verbose(result._result, 2)
+        return self.get_option('display_skipped_hosts') or self._run_is_verbose(2)
+
+    def _task_has_sublogging(self, result):
+        res = result._result
+        return \
+            ('warnings'     in res and res['warnings'])     or \
+            ('deprecations' in res and res['deprecations']) or \
+            ('exception'    in res and res["exception"] != UNAVAILABLE_TRACEBACK)
 
     def _should_log_task(self, result, status):
         # The run is verbose enough (-vv)
-        if self._run_is_verbose(result._result, 1):
+        if self._run_is_verbose(1):
+            return True
+
+        # The task has more than just a result object
+        if self._task_has_sublogging(result):
             return True
 
         # The task is skipped and context allows it to be logged
@@ -388,14 +488,14 @@ class CallbackModule(CallbackBase):
             return True
 
         # The task is ok, and either the tasked is changed, we are asked to display skipped hosts, or the run is verbose enough (-vvv)
-        if status == 'ok' and (result.is_changed() or self.get_option('display_ok_hosts') or self._run_is_verbose(result._result, 2)):
+        if status == 'ok' and (result.is_changed() or self.get_option('display_ok_hosts') or self._run_is_verbose(2)):
             return True
 
         return False
 
     def _should_print_comprehensive_task_result(self, result, status):
         # The run is verbose enough (-vvvv)
-        if self._run_is_verbose(result._result, 3):
+        if self._run_is_verbose(3):
             return True
 
         # The task result is failed, but explicitely not an unreachable
@@ -406,7 +506,7 @@ class CallbackModule(CallbackBase):
 
     def _should_print_reduced_task_result(self, result, status):
         # The run is verbose enough (-vv)
-        if self._run_is_verbose(result._result, 1):
+        if self._run_is_verbose(1):
             return True
         # The task succeeded and changed something
         if status == 'ok' and result.is_changed():
@@ -417,6 +517,44 @@ class CallbackModule(CallbackBase):
             return True
 
         return False
+
+    def _should_print_exceptions(self):
+        return \
+            self.get_option('rlo_print_exceptions') or \
+            self._run_is_verbose(2)
+
+    # Specifically "override" Ansible's provided method.
+    def _handle_warnings_and_exception(self, result):
+        # Before CallbackTaskResult was introduced (ansible-core >= 2.19?)
+        self._handle_warnings_and_exception_before_typed_result(result)
+
+        # TODO: Handle post 2.19
+
+    def _handle_warnings_and_exception_before_typed_result(self, result):
+        res = result._result
+
+        if 'warnings' in res and res['warnings']:
+            for warning in res['warnings']:
+                self._display_warning(warning)
+            del res['warnings']
+
+        if 'deprecations' in res and res['deprecations']:
+            for deprecation in res['deprecations']:
+                self._display_deprecated(deprecation)
+            del res['deprecations']
+
+        if 'exception' in res and res["exception"] != UNAVAILABLE_TRACEBACK:
+            exception_str = to_text(res['exception'])
+            msg = "An exception occurred during task execution. "
+            if self._should_print_exceptions():
+                msg += "The full traceback is:\n" + exception_str
+            else:
+                error = exception_str.strip().split('\n')[-1]
+                msg += "To see the full traceback, use -vvv or enable rlo_print_exceptions. The error was: %s" % error
+
+            del res["exception"]
+            self._display_error(msg)
+
 
     def _on_finished_task(self, result, status, **kwargs):
         (host_name, host_label, task_desc, role_name) = self._get_task_infos(result._host, result._task)
@@ -443,6 +581,7 @@ class CallbackModule(CallbackBase):
                 message = f"[rlo.task.log.failed]{self.SYMBOL_FAILED} {message} - [bold]failed[/bold]"
 
             self._log_task(message, elapsed)
+            self._handle_warnings_and_exception(result)
 
         if result.is_changed():
             self._print_diff(result)
@@ -507,15 +646,22 @@ class CallbackModule(CallbackBase):
     # Always strips redundant information (stdout/stderr lines if stdout/sterr already present).
     def _get_comprehensive_result_object(self, result, task):
         # Don't log a no_log task, unless we are verbose enough (-vvv)
-        if task.no_log and not self._run_is_verbose(result, 2):
+        if task.no_log and not self._run_is_verbose(2):
             return self._censored_no_log_response()
 
         # All result keys stating with _ansible_ are internal, so remove them from the result before we output anything.
         comprehensive_result = strip_internal_keys(module_response_deepcopy(result))
 
-        if not self._run_is_verbose(result, 3) and 'invocation' in result:
+        # Warnings and deprecations are handled later.
+        if 'warnings' in result:
+            del comprehensive_result["warnings"]
+        if 'deprecations' in result:
+            del comprehensive_result["deprecations"]
+
+
+        if not self._run_is_verbose(3) and 'invocation' in result:
             del comprehensive_result['invocation']
-        if not self._run_is_verbose(result, 2):
+        if not self._run_is_verbose(2):
             if 'diff' in result:
                 del comprehensive_result['diff']
             if 'skipped' in comprehensive_result:
@@ -555,7 +701,7 @@ class CallbackModule(CallbackBase):
     # If the values are empty strings, they are omitted from the output.
     def _get_reduced_result_object(self, result, task):
         # Don't log a no_log task, unless we are verbose enough (-vvv)
-        if task.no_log and not self._run_is_verbose(result, 2):
+        if task.no_log and not self._run_is_verbose(2):
             return self._censored_no_log_response()
 
         reduced_result = {}
@@ -663,7 +809,7 @@ class CallbackModule(CallbackBase):
 
         return (host_name, host_label, task_desc, role_name)
 
-    def _run_is_verbose(self, result, verbosity=0):
+    def _run_is_verbose(self, verbosity=0):
         return self._display.verbosity > verbosity
 
     def _transform_dict(self, input):
