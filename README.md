@@ -35,9 +35,7 @@ TODO: Complete reference of variables
 - Custom icons
 - Scope as much hardcoded theming under rlo's theme namespace
 - Multiple transformers, with priority ordering
-- Entire run timer
 - Detach the "what and when to log" from the "how to log" logic for integration in other tools
-- Fix tasks vars
 - Aynsc tasks support?
 - Jinja template for task names??
 
