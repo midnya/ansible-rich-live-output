@@ -63,6 +63,15 @@ DOCUMENTATION = '''
         vars:
           - name: rlo_display_fqcn
         type: string
+      rlo_display_no_hosts_matched:
+        description:
+          - Whether to display a message when no host match a playbook (v2_playbook_on_no_hosts_matched)
+        default: true
+        env:
+          - name: RLO_DISPLAY_NO_HOSTS_MATCHED
+        vars:
+          - name: rlo_display_no_hosts_matched
+        type: bool
       rlo_print_exceptions:
         description:
           - Whether to print exceptions no matter the verbosity level
@@ -384,7 +393,8 @@ class CallbackModule(CallbackBase):
         self._print(table)
 
     def v2_playbook_on_no_hosts_matched(self):
-        self._log_task("[rlo.task.log.unreachable][bold]No hosts matched")
+        if self.get_option('rlo_display_no_hosts_matched'):
+            self._log_task("[rlo.task.log.unreachable][bold]No hosts matched")
 
     def v2_runner_retry(self, result):
         (host_name, host_label, task_desc, role_name) = self._get_task_infos(result._host, result._task)
