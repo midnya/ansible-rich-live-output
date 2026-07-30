@@ -21,7 +21,7 @@ from ansible.inventory.host import Host
 from ansible.module_utils.common.text.converters import to_text
 from ansible.parsing.yaml.dumper import AnsibleDumper
 from ansible.plugins.callback import CallbackBase, strip_internal_keys, module_response_deepcopy
-from ansible.utils.display import color_to_log_level
+from ansible.utils.display import Display, color_to_log_level
 
 from rich import box
 from rich.console import Group
@@ -30,6 +30,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.pretty import Pretty
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+from rich.prompt import Prompt
 from rich.table import Table
 from rich.text import Text
 from rich.traceback import Traceback
@@ -224,6 +225,8 @@ class CallbackModule(CallbackBase):
 
         self._display_was_proxied = False
 
+        self._paused = False
+
         self._interactive = bool(int(os.environ.get('RLO_FORCE_INTERACTIVE', "1")))
         enable_timer = bool(int(os.environ.get('RLO_ENABLE_TIMER', "1")))
 
@@ -294,6 +297,13 @@ class CallbackModule(CallbackBase):
          transient=True,
          auto_refresh=enable_timer,
          console=console)
+
+        # There's no way to "pause" an automatic refresh at the moment (rich 14.1)
+        live_refresh = self._live.refresh
+        def proxied_refresh():
+            if not self._paused:
+                live_refresh()
+        self._live.refresh = proxied_refresh
 
         if self._interactive:
             self._live.start()
@@ -402,7 +412,7 @@ class CallbackModule(CallbackBase):
                     else:
                         raise Exception("Invalid ansible_level received from color_to_log_level: %s" % ansible_level)
                 except KeyError:
-                    raise Exception("Invalid color supplied to display: %s" % color)
+                    level = "info"
 
             elif caplevel == 0:
                 level = "info"
@@ -426,8 +436,8 @@ class CallbackModule(CallbackBase):
             self._display_warning("RLO: Did not setup proxy display")
             return
 
+        # Display.display
         self._orig_display_method = self._display.display
-
         def proxied_display(msg, color=None, stderr=False, screen_only=False, log_only=False, newline=True, caplevel=None):
             if self._display._final_q:
                 return self._orig_display_method(msg, color=color, stderr=stderr, screen_only=screen_only, log_only=log_only, newline=newline, caplevel=caplevel)
@@ -438,8 +448,33 @@ class CallbackModule(CallbackBase):
 
             if not screen_only:
                 self._orig_display_method(msg, color=color, stderr=stderr, screen_only=False, log_only=True, newline=newline, caplevel=caplevel)
-
         self._display.display = proxied_display
+
+        # Display.prompt
+        def proxied_prompt(msg: str, private: bool = False) -> str:
+            self._live.refresh()
+            self._paused = True
+
+            # Specifically *not* the console Rich is currently using.
+            # This does leave a scar in the output (the header of the Live),
+            # but it's preferable to breaking the prompt altogether
+            prompted = Prompt.ask(msg[:-2], password=private)
+
+            self._paused = False
+            return prompted
+        Display.prompt = staticmethod(proxied_prompt)
+
+        # Display.prompt_until
+        # TODO: probably need timeout in rich's Prompt for a correct enough implementation.
+        def proxied_prompt_until(
+                msg: str,
+                private: bool = False,
+                seconds: int | None = None,
+                interrupt_input: c.Container[bytes] | None = None,
+                complete_input: c.Container[bytes] | None = None,
+            ) -> bytes:
+            pass
+
         self._display_was_proxied = True
 
     def _display_deprecated(self, deprecated):
