@@ -19,8 +19,10 @@ from ansible import constants as C
 from ansible.executor.task_result import TaskResult
 from ansible.inventory.host import Host
 from ansible.module_utils.common.text.converters import to_text
+from ansible.module_utils.compat.version import LooseVersion
 from ansible.parsing.yaml.dumper import AnsibleDumper
 from ansible.plugins.callback import CallbackBase, strip_internal_keys, module_response_deepcopy
+from ansible.release import __version__ as ansible_version
 from ansible.utils.display import Display, color_to_log_level
 
 from rich import box
@@ -196,6 +198,31 @@ def transform_dict(data, callback):
         return data
     else:
         return f"<RLO error - unrecognized type - {type(data)}>"
+
+
+def get_tr_host(task_result):
+    if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+        return task_result.host
+    else:
+        return task_result._host
+
+def get_tr_task(task_result):
+    if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+        return task_result.task
+    else:
+        return task_result._task
+
+def get_tr_task_fields(task_result):
+    if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+        return task_result.task_fields
+    else:
+        return task_result._task_fields
+
+def get_tr_result(task_result):
+    if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+        return task_result.result
+    else:
+        return task_result._result
 
 
 UNAVAILABLE_TRACEBACK="(traceback unavailable)"
@@ -396,9 +423,14 @@ class CallbackModule(CallbackBase):
         if self.get_option('rlo_display_no_hosts_matched'):
             self._log_task("[rlo.task.log.unreachable][bold]No hosts matched")
 
-    def v2_runner_retry(self, result):
-        (host_name, host_label, task_desc, role_name) = self._get_task_infos(result._host, result._task)
-        message = f"[rlo.task.log.retried][bold]{host_label}[/bold] - {task_desc} - [bold]Failed - Retrying... ({result._result['retries'] - result._result['attempts']} retries left)[/bold]"
+    def v2_runner_retry(self, task_result):
+        host = get_tr_host(task_result)
+        task = get_tr_task(task_result)
+        result = get_tr_result(task_result)
+
+        (host_name, host_label, task_desc, role_name) = self._get_task_infos(host, task)
+
+        message = f"[rlo.task.log.retried][bold]{host_label}[/bold] - {task_desc} - [bold]Failed - Retrying... ({result['retries'] - result['attempts']} retries left)[/bold][/rlo.task.log.retried]"
         self._log_task(message)
 
     def v2_playbook_on_notify(self, handler, host):
@@ -497,68 +529,76 @@ class CallbackModule(CallbackBase):
         self._log(f"[rlo.display.error][ERROR]: {escape(error)}[/rlo.display.error]")
 
     # We are either asked to display skipped hosts, or the run is verbose enough (-vvv)
-    def _should_log_skipped_task(self, result):
+    def _should_log_skipped_task(self, task_result):
         return self.get_option('display_skipped_hosts') or self._run_is_verbose(2)
 
-    def _task_has_sublogging(self, result):
-        res = result._result
+    def _task_has_sublogging(self, task_result):
+        result = get_tr_result(task_result)
         return \
-            ('warnings'     in res and res['warnings'])     or \
-            ('deprecations' in res and res['deprecations']) or \
-            ('exception'    in res and res["exception"] != UNAVAILABLE_TRACEBACK)
+            ('warnings'     in result and result['warnings'])     or \
+            ('deprecations' in result and result['deprecations']) or \
+            ('exception'    in result and result["exception"] != UNAVAILABLE_TRACEBACK)
 
-    def _should_log_task(self, result, status):
+    def _should_log_task(self, task_result, status):
         # The run is verbose enough (-vv)
         if self._run_is_verbose(1):
             return True
 
         # The task has more than just a result object
-        if self._task_has_sublogging(result):
+        if self._task_has_sublogging(task_result):
             return True
 
         # The task is skipped and context allows it to be logged
-        if status == 'skipped' and self._should_log_skipped_task(result):
+        if status == 'skipped' and self._should_log_skipped_task(task_result):
             return True
 
+        task = get_tr_task(task_result)
         # The task is a 'debug' action that doesn't define "no_log" to True
-        if (result._task.action == 'debug' or result._task.action == 'ansible.builtin.debug') and not result._task.no_log:
+        if (task.action == 'debug' or task.action == 'ansible.builtin.debug') and not task.no_log:
             # The debug task is skipped and context allows it to be logged
             if status == 'skipped':
-                return self._should_log_skipped_task(result)
+                return self._should_log_skipped_task(task_result)
 
             return True
 
-        # The task result is a failure
+        # The task status is some kind of failure
         if status == 'failed' or status == 'unreachable':
             return True
 
-        # The task is ok, and either the tasked is changed, we are asked to display skipped hosts, or the run is verbose enough (-vvv)
-        if status == 'ok' and (result.is_changed() or self.get_option('display_ok_hosts') or self._run_is_verbose(2)):
-            return True
+        # The task is ok and...
+        if status == 'ok':
+            # either the tasked is changed,
+            # we are asked to display ok hosts,
+            # or the run is verbose enough (-vvv)
+            if task_result.is_changed() or self.get_option('display_ok_hosts') or self._run_is_verbose(2):
+                return True
 
         return False
 
-    def _should_print_comprehensive_task_result(self, result, status):
+    def _should_print_comprehensive_task_result(self, task_result, status):
         # The run is verbose enough (-vvvv)
         if self._run_is_verbose(3):
             return True
 
-        # The task result is failed, but explicitely not an unreachable
+        # The task status is failed, but explicitely not an unreachable
         if status == 'failed':
             return True
 
         return False
 
-    def _should_print_reduced_task_result(self, result, status):
+    def _should_print_reduced_task_result(self, task_result, status):
         # The run is verbose enough (-vv)
         if self._run_is_verbose(1):
             return True
+
         # The task succeeded and changed something
-        if status == 'ok' and result.is_changed():
+        if status == 'ok' and task_result.is_changed():
             return True
 
+        task = get_tr_task(task_result)
+
         # The task is a 'debug' action that doesn't define "no_log" to True
-        if (result._task.action == 'debug' or result._task.action == 'ansible.builtin.debug') and not result._task.no_log:
+        if (task.action == 'debug' or task.action == 'ansible.builtin.debug') and not task.no_log:
             return True
 
         return False
@@ -569,27 +609,29 @@ class CallbackModule(CallbackBase):
             self._run_is_verbose(2)
 
     # Specifically "override" Ansible's provided method.
-    def _handle_warnings_and_exception(self, result):
-        # Before CallbackTaskResult was introduced (ansible-core >= 2.19?)
-        self._handle_warnings_and_exception_before_typed_result(result)
+    def _handle_warnings_and_exception(self, task_result):
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            # TODO: Handle post 2.19
+            pass
+        else:
+            self._handle_warnings_and_exception_before_typed_result(task_result)
 
-        # TODO: Handle post 2.19
 
-    def _handle_warnings_and_exception_before_typed_result(self, result):
-        res = result._result
+    def _handle_warnings_and_exception_before_typed_result(self, task_result):
+        result = get_tr_result(task_result)
 
-        if 'warnings' in res and res['warnings']:
-            for warning in res['warnings']:
+        if 'warnings' in result and result['warnings']:
+            for warning in result['warnings']:
                 self._display_warning(warning)
-            del res['warnings']
+            del result['warnings']
 
-        if 'deprecations' in res and res['deprecations']:
-            for deprecation in res['deprecations']:
+        if 'deprecations' in result and result['deprecations']:
+            for deprecation in result['deprecations']:
                 self._display_deprecated(deprecation)
-            del res['deprecations']
+            del result['deprecations']
 
-        if 'exception' in res and res["exception"] != UNAVAILABLE_TRACEBACK:
-            exception_str = to_text(res['exception'])
+        if 'exception' in result and result["exception"] != UNAVAILABLE_TRACEBACK:
+            exception_str = to_text(result['exception'])
             msg = "An exception occurred during task execution. "
             if self._should_print_exceptions():
                 msg += "The full traceback is:\n" + exception_str
@@ -597,12 +639,17 @@ class CallbackModule(CallbackBase):
                 error = exception_str.strip().split('\n')[-1]
                 msg += "To see the full traceback, use -vvv or enable rlo_print_exceptions. The error was: %s" % error
 
-            del res["exception"]
+            del result["exception"]
             self._display_error(msg)
 
 
-    def _on_finished_task(self, result, status, **kwargs):
-        (host_name, host_label, task_desc, role_name) = self._get_task_infos(result._host, result._task)
+    def _on_finished_task(self, task_result, status, **kwargs):
+        host = get_tr_host(task_result)
+        task = get_tr_task(task_result)
+        result = get_tr_result(task_result)
+
+        (host_name, host_label, task_desc, role_name) = self._get_task_infos(host, task)
+
         if self._hosts[host_name] in self._progress._tasks:
             elapsed = self._progress._tasks[self._hosts[host_name]].elapsed
             self._progress.remove_task(self._hosts[host_name])
@@ -611,10 +658,10 @@ class CallbackModule(CallbackBase):
 
         self._handle_role(role_name)
 
-        if self._should_log_task(result, status):
+        if self._should_log_task(task_result, status):
             message = f"[bold]{host_label}[/bold] - {task_desc}"
             if status == 'ok':
-                if result.is_changed():
+                if task_result.is_changed():
                     message = f"[rlo.task.log.changed]{self.SYMBOL_CHANGED} {message} - [bold]changed[/bold]"
                 else:
                     message = f"{self.SYMBOL_OK} {message}"
@@ -626,19 +673,19 @@ class CallbackModule(CallbackBase):
                 message = f"[rlo.task.log.failed]{self.SYMBOL_FAILED} {message} - [bold]failed[/bold]"
 
             self._log_task(message, elapsed)
-            self._handle_warnings_and_exception(result)
+            self._handle_warnings_and_exception(task_result)
 
-        if result.is_changed():
-            self._print_diff(result)
+        if task_result.is_changed():
+            self._print_diff(task_result)
 
         # Only one kind of result should be printed depending on the task and context
-        if self._should_print_comprehensive_task_result(result, status):
-            self._print_result(result._result, result._task, self._get_comprehensive_result_object)
-        elif self._should_print_reduced_task_result(result, status):
-            self._print_result(result._result, result._task, self._get_reduced_result_object)
+        if self._should_print_comprehensive_task_result(task_result, status):
+            self._print_result(result, task, self._get_comprehensive_result_object)
+        elif self._should_print_reduced_task_result(task_result, status):
+            self._print_result(result, task, self._get_reduced_result_object)
 
         if status == 'failed' and self.get_option('show_task_path_on_failure'):
-            self._print(f"[rlo.task.log.task_path][italic]task path: {result._task.get_path()}")
+            self._print(f"[rlo.task.log.task_path][italic]task path: {task.get_path()}")
 
     def _get_role_progress(self, role_name):
         if role_name == "None":
@@ -796,14 +843,17 @@ class CallbackModule(CallbackBase):
         if pretty_diff:
             self._print(pretty_diff, raw=True)
 
-    def _print_diff(self, result):
-        if result._task.loop and 'results' in result._result:
-            for res in result._result['results']:
+    def _print_diff(self, task_result):
+        task = get_tr_task(task_result)
+        result = get_tr_result(task_result)
+
+        if task.loop and 'results' in result:
+            for res in result['results']:
                 if 'diff' in res and res['diff'] and res.get('changed', False):
                     self._print_single_diff(res)
 
-        elif 'diff' in result._result and result._result['diff'] and result._result.get('changed', False):
-            self._print_single_diff(result._result)
+        elif 'diff' in result and result['diff'] and result.get('changed', False):
+            self._print_single_diff(result)
 
     def _format_task_name(self, task):
         fqcn_display = self.get_option("rlo_display_fqcn")
