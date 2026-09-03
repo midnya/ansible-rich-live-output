@@ -76,7 +76,7 @@ DOCUMENTATION = '''
         type: bool
       rlo_print_exceptions:
         description:
-          - Whether to print exceptions no matter the verbosity level
+          - Whether to print exceptions no matter the verbosity level. Only useful for ansible-core <= 2.18.
         default: true
         env:
           - name: RLO_PRINT_EXCEPTIONS
@@ -604,18 +604,42 @@ class CallbackModule(CallbackBase):
         return False
 
     def _should_print_exceptions(self):
-        return \
-            self.get_option('rlo_print_exceptions') or \
-            self._run_is_verbose(2)
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            # Awful but. heh.
+            from ansible.module_utils._internal import _traceback
+            print(_traceback.is_traceback_enabled(_traceback.TracebackEvent.ERROR))
+            return _traceback.is_traceback_enabled(_traceback.TracebackEvent.ERROR)
+        else:
+            return \
+                self.get_option('rlo_print_exceptions') or \
+                self._run_is_verbose(2)
 
     # Specifically "override" Ansible's provided method.
     def _handle_warnings_and_exception(self, task_result):
         if LooseVersion(ansible_version) >= LooseVersion("2.19"):
-            # TODO: Handle post 2.19
-            pass
+            self._handle_warnings_and_exception_after_typed_result(task_result)
         else:
             self._handle_warnings_and_exception_before_typed_result(task_result)
 
+    # TODO: Print traceback and chain provided by the Summary-s, with config
+    # There's a lot of interesting informations to use (https://github.com/ansible/ansible/blob/faf51b520e527c8fdd0ab81653cf81f25a3fc6d6/lib/ansible/module_utils/_internal/_messages.py#L60)
+    def _handle_warnings_and_exception_after_typed_result(self, task_result):
+        for warning in task_result.warnings:
+            self._display_warning(warning.event.msg)
+
+        # TODO: Smarter display of deprecations
+        for deprecation in task_result.deprecations:
+            self._display_deprecated(deprecation.event.msg)
+
+        # TODO: There is *so much* to handle there
+        if task_result.exception:
+            msg = "An exception occurred during task execution. "
+            if self._should_print_exceptions():
+                msg += "The short traceback was:\n" + task_result.exception.event.formatted_traceback
+            else:
+                msg += "To see some of the traceback, enable (at least) ansible_display_traceback=[error]. The reported error was: %s" % task_result.exception.event.msg
+
+            self._display_error(msg)
 
     def _handle_warnings_and_exception_before_typed_result(self, task_result):
         result = get_tr_result(task_result)

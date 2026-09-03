@@ -14,6 +14,7 @@ build_ignore:
   - .ansible
   - .git
   - .vscode
+  - library
   - playbooks
   - venv
   - .gitignore
