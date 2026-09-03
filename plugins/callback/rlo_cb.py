@@ -508,14 +508,14 @@ class CallbackModule(CallbackBase):
 
         # Display.prompt_until
         # TODO: probably need timeout in rich's Prompt for a correct enough implementation.
-        def proxied_prompt_until(
-                msg: str,
-                private: bool = False,
-                seconds: int | None = None,
-                interrupt_input: c.Container[bytes] | None = None,
-                complete_input: c.Container[bytes] | None = None,
-            ) -> bytes:
-            pass
+        # def proxied_prompt_until(
+        #         msg: str,
+        #         private: bool = False,
+        #         seconds: int | None = None,
+        #         interrupt_input: c.Container[bytes] | None = None,
+        #         complete_input: c.Container[bytes] | None = None,
+        #     ) -> bytes:
+        #     pass
 
         self._display_was_proxied = True
 
