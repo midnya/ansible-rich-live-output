@@ -13,7 +13,9 @@ Designed for humans with modern terminals.
 
 ## Dependencies
 
-- `rich`: 14 or later.
+- `rich`: 14.1.0 or later.
+  - A specific hack has been vendored while waiting on an upstream PR to be merged.
+    It has only been tested on Rich 14.1.0 through 15.0.0.
 - `PyYAML`: 5.1 or later.
     - implicitely available if `ansible-core` is installed.
 - `ansible-core`: initially developed for 2.13, extensive testing has not been done.
@@ -82,7 +84,8 @@ Until then, I won't promote RLO to 1.0.
 
 ## Authors
 
-Rich Live Output was created by [Midnya](https://github.com/midnya).  
+Rich Live Output was created by [midnya](https://github.com/midnya).  
+An implementation of a "prompt with timeout" from [miloszmat123](https://github.com/miloszmat123) has been vendored [here](plugins/module_utils/rich_timeout_prompt.py).  
 Some code snippets were sourced from [community.general](https://github.com/ansible-collections/community.general)'s [`yaml` callback plugin](https://github.com/ansible-collections/community.general/blob/main/plugins/callback/yaml.py).
 
 ## License

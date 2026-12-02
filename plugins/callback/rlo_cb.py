@@ -14,8 +14,10 @@ import rich
 import yaml
 
 from ansible_collections.midnya.rlo.plugins.module_utils.transformers import init_transformer, get_transform_callback
+from ansible_collections.midnya.rlo.plugins.module_utils.rich_timeout_prompt import TimedPrompt, PromptTimeout
 
 from ansible import constants as C
+from ansible.errors import AnsibleError
 from ansible.executor.task_result import TaskResult
 from ansible.inventory.host import Host
 from ansible.module_utils.common.text.converters import to_text
@@ -224,6 +226,14 @@ def get_tr_result(task_result):
     else:
         return task_result._result
 
+# Given the Ansible version and context, some prompts are given a `: `, or `:`. Kinda inconsistent.
+# RLO will want the original `msg` requested by the playbook in most cases.
+def remove_suffix_from_prompt(msg: str) -> str:
+    if msg[-1] == " ":
+        msg = msg[:-1]
+    if msg[-1] == ":":
+        msg = msg[:-1]
+    return msg
 
 UNAVAILABLE_TRACEBACK="(traceback unavailable)"
 
@@ -493,6 +503,7 @@ class CallbackModule(CallbackBase):
         self._display.display = proxied_display
 
         # Display.prompt
+        # TODO: Reproduce __del__ on a Ctrl-C
         def proxied_prompt(msg: str, private: bool = False) -> str:
             self._live.refresh()
             self._paused = True
@@ -500,22 +511,77 @@ class CallbackModule(CallbackBase):
             # Specifically *not* the console Rich is currently using.
             # This does leave a scar in the output (the header of the Live),
             # but it's preferable to breaking the prompt altogether
-            prompted = Prompt.ask(msg[:-2], password=private)
+            prompted = Prompt.ask(remove_suffix_from_prompt(msg), password=private)
 
             self._paused = False
             return prompted
         Display.prompt = staticmethod(proxied_prompt)
 
         # Display.prompt_until
-        # TODO: probably need timeout in rich's Prompt for a correct enough implementation.
-        # def proxied_prompt_until(
-        #         msg: str,
-        #         private: bool = False,
-        #         seconds: int | None = None,
-        #         interrupt_input: c.Container[bytes] | None = None,
-        #         complete_input: c.Container[bytes] | None = None,
-        #     ) -> bytes:
-        #     pass
+        # TODO: Handle Ctrl-C, like, at all.
+        def proxied_prompt_until(
+                msg: str,
+                private: bool = False,
+                seconds: int | None = None,
+                interrupt_input: c.Container[bytes] | None = None,
+                complete_input: c.Container[bytes] | None = None,
+            ) -> bytes:
+            if self._display._final_q:
+                from ansible.executor.process.worker import current_worker
+                self._display._final_q.send_prompt(
+                    worker_id=current_worker.worker_id,
+                    prompt=msg,
+                    private=private,
+                    seconds=seconds,
+                    interrupt_input=interrupt_input,
+                    complete_input=complete_input
+                )
+                return current_worker.worker_queue.get()
+
+            try:
+                if (
+                    self._display._stdin_fd is None
+                    or not os.isatty(self._display._stdin_fd)
+
+                    # Compare the current process group to the process group associated
+                    # with terminal of the given file descriptor to determine if the process
+                    # is running in the background.
+                    or os.getpgrp() != os.tcgetpgrp(self._display._stdin_fd)
+                ):
+                    raise OSError
+            except OSError:
+                # A TTY with no controlling terminal (e.g. a pty not attached to a session)
+                # makes tcgetpgrp() raise OSError instead of answering the question; treat that
+                # the same as any other non-interactive stdin.
+                raise AnsibleError('stdin is not interactive')
+
+            self._live.refresh()
+            self._paused = True
+            response = ""
+
+            # - Specifically *not* the console Rich is currently using.
+            #   This does leave a scar in the output (the header of the Live),
+            #   but it's preferable to breaking the prompt altogether
+            # - Currently ignoring interrupt_input and complete_input.
+            # - Unless I am mistaken, and I very well could be;
+            #   `_read_non_blocking_stdin` from `https://github.com/ansible/ansible/blob/devel/lib/ansible/utils/display.py`
+            #   should return what was typed on a timeout?
+            #   That sounds extremely weird, and quite undesirable. I see no reason to reproduce that behaviour.
+            try:
+                prompted = TimedPrompt.ask(
+                    remove_suffix_from_prompt(msg),
+                    password=private,
+                    timeout=seconds,
+                )
+
+                response = prompted
+            except PromptTimeout:
+                pass
+            finally:
+                self._paused = False
+
+            return response
+        self._display.prompt_until = proxied_prompt_until
 
         self._display_was_proxied = True
 
