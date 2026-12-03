@@ -1,2 +1,2 @@
-rich >= 14
+rich >= 14.1
 PyYAML >= 5.1

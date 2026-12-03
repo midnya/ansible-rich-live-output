@@ -13,6 +13,7 @@ import time
 import rich
 import yaml
 
+from ansible_collections.midnya.rlo.plugins.module_utils.atexit_cleanup import AtexitCleanup
 from ansible_collections.midnya.rlo.plugins.module_utils.transformers import init_transformer, get_transform_callback
 from ansible_collections.midnya.rlo.plugins.module_utils.rich_timeout_prompt import TimedPrompt, PromptTimeout
 
@@ -84,6 +85,22 @@ DOCUMENTATION = '''
           - name: RLO_PRINT_EXCEPTIONS
         vars:
           - name: rlo_print_exceptions
+        type: bool
+      rlo_force_live:
+        description:
+          - Whether to force the Live footer of Rich Live Output (the interactive section displaying the currently running tasks).
+          - Has to be passed via an environment variable.
+        default: false
+        env:
+          - name: RLO_FORCE_LIVE
+        type: bool
+      rlo_enable_timer:
+        description:
+          - Whether to enable auto refresh of the timer displayed in the Live footer.
+          - Has to be passed via an environment variable.
+        default: true
+        env:
+          - name: RLO_ENABLE_TIMER
         type: bool
       rlo_transformer:
         description: A transformer function applied before printing values to the terminal.
@@ -173,20 +190,6 @@ def _yaml_dumper_represent_scalar(self, tag, value, style=None):
 
 setattr(MyDumper, 'represent_scalar', _yaml_dumper_represent_scalar)
 
-DEFAULT_CNORM = b"\x1b[?25h"
-def get_cnorm():
-    try:
-        raise RuntimeError
-        cnorm = curses.tigetstr("cnorm")
-        # cnorm isn't defined, fallback to the default.
-        if cnorm is None:
-            return DEFAULT_CNORM
-        return cnorm
-    except:
-        # Couldn't query terminfo for whatever reason, fallback to the default.
-        # Most likely caused by setupterm(3) not being called, but that's not RLO's responsability.
-        return DEFAULT_CNORM
-
 def transform_dict(data, callback):
     if isinstance(data, str):
         return callback(data)
@@ -251,10 +254,6 @@ class CallbackModule(CallbackBase):
     def __init__(self):
         super(CallbackModule, self).__init__()
 
-        # Prepare for __del__
-        self.__DEL_CNORM = get_cnorm().decode("ascii")
-        self.__DEL_STDOUT = sys.__stdout__
-
         # We do not have access to the options values at __init__,
         # so we do the next best possible thing in _transform
         self._transformer_user = None
@@ -273,8 +272,9 @@ class CallbackModule(CallbackBase):
 
         self._paused = False
 
-        self._interactive = bool(int(os.environ.get('RLO_FORCE_INTERACTIVE', "1")))
-        enable_timer = bool(int(os.environ.get('RLO_ENABLE_TIMER', "1")))
+        self._force_interactive = os.environ.get('RLO_FORCE_INTERACTIVE', "False") == "True"
+        self._force_live = os.environ.get('RLO_FORCE_LIVE', "False") == "True"
+        enable_timer = os.environ.get('RLO_ENABLE_TIMER', "True") == "True"
 
         theme = Theme({
             "rlo.task.log.changed": "yellow",
@@ -310,7 +310,7 @@ class CallbackModule(CallbackBase):
             "repr.path": "magenta",
             "repr.filename": "magenta",
         }, inherit=False)
-        console = Console(theme=theme)
+        self._console = Console(theme=theme)
 
         self._progress = Progress(
             TextColumn("[bold]{task.fields[host]}[/bold]"),
@@ -319,7 +319,7 @@ class CallbackModule(CallbackBase):
             TextColumn("-"),
             TimeElapsedColumn(),
             transient=True,
-            console=console
+            console=self._console
         )
 
         self._role_progress = Progress(
@@ -327,7 +327,7 @@ class CallbackModule(CallbackBase):
             TextColumn("-"),
             TimeElapsedColumn(),
             transient=True,
-            console=console
+            console=self._console
         )
         self._role_progress_task_id = self._role_progress.add_task("None")
 
@@ -342,7 +342,7 @@ class CallbackModule(CallbackBase):
             ),
          transient=True,
          auto_refresh=enable_timer,
-         console=console)
+         console=self._console)
 
         # There's no way to "pause" an automatic refresh at the moment (rich 14.1)
         live_refresh = self._live.refresh
@@ -351,18 +351,13 @@ class CallbackModule(CallbackBase):
                 live_refresh()
         self._live.refresh = proxied_refresh
 
-        if self._interactive:
+        if self._is_terminal_actually_interactive():
+            AtexitCleanup()
+
+        if self._is_terminal_actually_interactive() or self._force_live:
             self._live.start()
 
         self._proxy_display()
-
-    def __del__(self):
-        try:
-            if self._interactive:
-                self.__DEL_STDOUT.write(self.__DEL_CNORM)
-                self.__DEL_STDOUT.flush()
-        except:
-            pass
 
     def v2_playbook_on_play_start(self, play):
         message = f"[bold] - Playbook - {play.get_name()} -[/bold]"
@@ -503,7 +498,7 @@ class CallbackModule(CallbackBase):
         self._display.display = proxied_display
 
         # Display.prompt
-        # TODO: Reproduce __del__ on a Ctrl-C
+        # TODO: Find some kind of way to be able to use self._console
         def proxied_prompt(msg: str, private: bool = False) -> str:
             self._live.refresh()
             self._paused = True
@@ -519,6 +514,7 @@ class CallbackModule(CallbackBase):
 
         # Display.prompt_until
         # TODO: Handle Ctrl-C, like, at all.
+        # TODO: Find some kind of way to be able to use self._console
         def proxied_prompt_until(
                 msg: str,
                 private: bool = False,
@@ -538,47 +534,32 @@ class CallbackModule(CallbackBase):
                 )
                 return current_worker.worker_queue.get()
 
-            try:
-                if (
-                    self._display._stdin_fd is None
-                    or not os.isatty(self._display._stdin_fd)
+            if self._is_terminal_actually_interactive():
+                self._live.refresh()
+                self._paused = True
 
-                    # Compare the current process group to the process group associated
-                    # with terminal of the given file descriptor to determine if the process
-                    # is running in the background.
-                    or os.getpgrp() != os.tcgetpgrp(self._display._stdin_fd)
-                ):
-                    raise OSError
-            except OSError:
-                # A TTY with no controlling terminal (e.g. a pty not attached to a session)
-                # makes tcgetpgrp() raise OSError instead of answering the question; treat that
-                # the same as any other non-interactive stdin.
-                raise AnsibleError('stdin is not interactive')
+                # - Specifically *not* the console Rich is currently using.
+                #   This does leave a scar in the output (the header of the Live),
+                #   but it's preferable to breaking the prompt altogether
+                # - Currently ignoring interrupt_input and complete_input.
+                # - Unless I am mistaken, and I very well could be;
+                #   `_read_non_blocking_stdin` from `https://github.com/ansible/ansible/blob/devel/lib/ansible/utils/display.py`
+                #   should return what was typed on a timeout?
+                #   That sounds extremely weird, and quite undesirable. I see no reason to reproduce that behaviour.
+                try:
+                    prompted = TimedPrompt.ask(
+                        remove_suffix_from_prompt(msg),
+                        password=private,
+                        timeout=seconds,
+                    )
 
-            self._live.refresh()
-            self._paused = True
-            response = ""
-
-            # - Specifically *not* the console Rich is currently using.
-            #   This does leave a scar in the output (the header of the Live),
-            #   but it's preferable to breaking the prompt altogether
-            # - Currently ignoring interrupt_input and complete_input.
-            # - Unless I am mistaken, and I very well could be;
-            #   `_read_non_blocking_stdin` from `https://github.com/ansible/ansible/blob/devel/lib/ansible/utils/display.py`
-            #   should return what was typed on a timeout?
-            #   That sounds extremely weird, and quite undesirable. I see no reason to reproduce that behaviour.
-            try:
-                prompted = TimedPrompt.ask(
-                    remove_suffix_from_prompt(msg),
-                    password=private,
-                    timeout=seconds,
-                )
-
-                response = prompted
-            except PromptTimeout:
-                pass
-            finally:
-                self._paused = False
+                    response = prompted
+                except PromptTimeout:
+                    pass
+                finally:
+                    self._paused = False
+            else:
+                raise AnsibleError("stdin is not a tty")
 
             return response
         self._display.prompt_until = proxied_prompt_until
@@ -593,6 +574,24 @@ class CallbackModule(CallbackBase):
 
     def _display_error(self, error):
         self._log(f"[rlo.display.error][ERROR]: {escape(error)}[/rlo.display.error]")
+
+    def _is_terminal_actually_interactive(self):
+        ## From ansible.utils.display.Display.prompt_until
+        try:
+            if (
+                self._display._stdin_fd is None
+                or not os.isatty(self._display._stdin_fd)
+
+                # Compare the current process group to the process group associated
+                # with terminal of the given file descriptor to determine if the process
+                # is running in the background.
+                or os.getpgrp() != os.tcgetpgrp(self._display._stdin_fd)
+            ):
+                raise OSError
+        except OSError:
+            return False
+
+        return True
 
     # We are either asked to display skipped hosts, or the run is verbose enough (-vvv)
     def _should_log_skipped_task(self, task_result):
@@ -808,6 +807,7 @@ class CallbackModule(CallbackBase):
         self._print(CallbackModule._get_current_time_formatted(), *args)
 
     def _log_task(self, message, elapsed = None):
+
         if self._should_print_role:
             self._log(f"[bold] --- Role - {self._current_role} ---[/bold]")
             self._last_printed_role = self._current_role
