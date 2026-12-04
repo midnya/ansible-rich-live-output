@@ -1,3 +1,4 @@
+import collections.abc as c
 from collections.abc import Sequence
 import curses
 import datetime
