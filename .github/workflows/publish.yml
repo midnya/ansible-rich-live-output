@@ -1,0 +1,17 @@
+name: Publish to Ansible Galaxy
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: midnya/ansible-galaxy-publish-action@68a1487a8e3d92dad445a38b49e47ba48d292a19
+        with:
+          type: collection
+          api_key: ${{ secrets.GALAXY_API_KEY }}
+          namespace: midnya
+          name: rlo
