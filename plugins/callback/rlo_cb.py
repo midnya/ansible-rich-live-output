@@ -765,7 +765,6 @@ class CallbackModule(CallbackBase):
 
 
     def _on_finished_task(self, task_result, status, **kwargs):
-        raise Exception("ohnyo")
         host = get_tr_host(task_result)
         task = get_tr_task(task_result)
         result = get_tr_result(task_result)
