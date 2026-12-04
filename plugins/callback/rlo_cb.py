@@ -13,6 +13,7 @@ import time
 import rich
 import yaml
 
+from ansible_collections.midnya.rlo.plugins.module_utils.logger import get_logger, log_exception
 from ansible_collections.midnya.rlo.plugins.module_utils.atexit_cleanup import AtexitCleanup
 from ansible_collections.midnya.rlo.plugins.module_utils.transformers import init_transformer, get_transform_callback
 from ansible_collections.midnya.rlo.plugins.module_utils.rich_timeout_prompt import TimedPrompt, PromptTimeout
@@ -102,6 +103,22 @@ DOCUMENTATION = '''
         env:
           - name: RLO_ENABLE_TIMER
         type: bool
+      rlo_debug_exceptions_logging_enable:
+        description:
+          - Whether to write RLO's own exceptions stacktraces to a file.
+          - Has to be passed via an environment variable.
+        default: false
+        env:
+          - name: RLO_DEBUG_EXCEPTIONS_LOGGING_ENABLE
+        type: bool
+      rlo_debug_exceptions_logging_filename:
+        description:
+          - Where to log RLO's own exceptions.
+          - Has to be passed via an environment variable.
+        default: ./rlo.debug.log
+        env:
+          - name: RLO_DEBUG_EXCEPTIONS_LOGGING_FILENAME
+        type: string
       rlo_transformer:
         description: A transformer function applied before printing values to the terminal.
             Formatted as "<module>/<class_name>". If "<module>" is empty, `rlo.transformers` is used.
@@ -240,6 +257,13 @@ def remove_suffix_from_prompt(msg: str) -> str:
 
 UNAVAILABLE_TRACEBACK="(traceback unavailable)"
 
+# TODO: Refacto this terrible code inside the CallbackModule itself, if possible.
+LOGGER = None
+enable_logging = os.environ.get('RLO_DEBUG_EXCEPTIONS_LOGGING_ENABLE', "False") == "True"
+if enable_logging:
+    filename = os.environ.get('RLO_DEBUG_EXCEPTIONS_LOGGING_FILENAME', "./rlo.debug.log")
+    LOGGER = get_logger(filename)
+
 class CallbackModule(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_TYPE = 'stdout'
@@ -359,30 +383,36 @@ class CallbackModule(CallbackBase):
 
         self._proxy_display()
 
+    @log_exception(LOGGER)
     def v2_playbook_on_play_start(self, play):
         message = f"[bold] - Playbook - {play.get_name()} -[/bold]"
         if play.check_mode:
             message = f"{message} [italic]Check Mode[/italic]"
         self._log(message)
 
+    @log_exception(LOGGER)
     def v2_runner_on_start(self, host, task, **kwargs):
         (host_name, host_label, task_desc, role_name) = self._get_task_infos(host, task)
         self._handle_new_task(host_name, host_label, task_desc, role_name)
         self._live.refresh()
 
+    @log_exception(LOGGER)
     def v2_runner_on_ok(self, result, **kwargs):
         self._on_finished_task(result, 'ok', **kwargs)
 
+    @log_exception(LOGGER)
     def v2_runner_on_skipped(self, result, **kwargs):
         self._on_finished_task(result, 'skipped', **kwargs)
 
+    @log_exception(LOGGER)
     def v2_runner_on_failed(self, result, **kwargs):
         self._on_finished_task(result, 'failed', **kwargs)
 
+    @log_exception(LOGGER)
     def v2_runner_on_unreachable(self, result, **kwargs):
         self._on_finished_task(result, 'unreachable', **kwargs)
 
-
+    @log_exception(LOGGER)
     def v2_playbook_on_stats(self, stats):
         self._live.stop()
 
@@ -424,10 +454,12 @@ class CallbackModule(CallbackBase):
         self._print()
         self._print(table)
 
+    @log_exception(LOGGER)
     def v2_playbook_on_no_hosts_matched(self):
         if self.get_option('rlo_display_no_hosts_matched'):
             self._log_task("[rlo.task.log.unreachable][bold]No hosts matched")
 
+    @log_exception(LOGGER)
     def v2_runner_retry(self, task_result):
         host = get_tr_host(task_result)
         task = get_tr_task(task_result)
@@ -438,6 +470,7 @@ class CallbackModule(CallbackBase):
         message = f"[rlo.task.log.retried][bold]{host_label}[/bold] - {task_desc} - [bold]Failed - Retrying... ({result['retries'] - result['attempts']} retries left)[/bold][/rlo.task.log.retried]"
         self._log_task(message)
 
+    @log_exception(LOGGER)
     def v2_playbook_on_notify(self, handler, host):
         (host_name, host_label, task_desc, role_name) = self._get_task_infos(host, handler)
         message = f"[italic][bold]notified[/bold] - {task_desc} [/italic]"
@@ -672,7 +705,6 @@ class CallbackModule(CallbackBase):
         if LooseVersion(ansible_version) >= LooseVersion("2.19"):
             # Awful but. heh.
             from ansible.module_utils._internal import _traceback
-            print(_traceback.is_traceback_enabled(_traceback.TracebackEvent.ERROR))
             return _traceback.is_traceback_enabled(_traceback.TracebackEvent.ERROR)
         else:
             return \
@@ -733,6 +765,7 @@ class CallbackModule(CallbackBase):
 
 
     def _on_finished_task(self, task_result, status, **kwargs):
+        raise Exception("ohnyo")
         host = get_tr_host(task_result)
         task = get_tr_task(task_result)
         result = get_tr_result(task_result)

@@ -22,3 +22,4 @@ build_ignore:
   - main.yml
   - main.py
   - requirements.dev.txt
+  - rlo.debug.log
