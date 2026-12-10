@@ -619,16 +619,16 @@ class CallbackModule(CallbackBase):
         return False
 
     def _display_deprecated(self, deprecated):
-        self._deduplicate(deprecated, self._deprecations)
-        self._log(f"[rlo.display.deprecated][DEPRECATED]: {cleanup_log_msg(deprecated)}[/rlo.display.deprecated]")
+        if not self._deduplicate(deprecated, self._deprecations):
+            self._log(f"[rlo.display.deprecated][DEPRECATED]: {cleanup_log_msg(deprecated)}[/rlo.display.deprecated]")
 
     def _display_warning(self, warning):
-        self._deduplicate(warning, self._warnings)
-        self._log(f"[rlo.display.warning][WARNING]: {cleanup_log_msg(warning)}[/rlo.display.warning]")
+        if not self._deduplicate(warning, self._warnings):
+            self._log(f"[rlo.display.warning][WARNING]: {cleanup_log_msg(warning)}[/rlo.display.warning]")
 
     def _display_error(self, error):
-        self._deduplicate(error, self._errors)
-        self._log(f"[rlo.display.error][ERROR]: {cleanup_log_msg(error)}[/rlo.display.error]")
+        if not self._deduplicate(error, self._errors):
+            self._log(f"[rlo.display.error][ERROR]: {cleanup_log_msg(error)}[/rlo.display.error]")
 
     def _is_terminal_actually_interactive(self):
         ## From ansible.utils.display.Display.prompt_until
