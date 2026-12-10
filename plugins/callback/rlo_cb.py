@@ -749,7 +749,7 @@ class CallbackModule(CallbackBase):
 
         if 'deprecations' in result and result['deprecations']:
             for deprecation in result['deprecations']:
-                self._display_deprecated(deprecation)
+                self._display_deprecated(deprecation.get("msg", "RLO: No deprecation message provided."))
             del result['deprecations']
 
         if 'exception' in result and result["exception"] != UNAVAILABLE_TRACEBACK:

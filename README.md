@@ -17,8 +17,9 @@ Designed for humans with modern terminals.
   - A specific hack has been vendored while waiting on an upstream PR to be merged.
     It has only been tested on Rich 14.1.0 through 15.0.0.
 - `PyYAML`: 5.1 or later.
-    - implicitely available if `ansible-core` is installed.
-- `ansible-core`: initially developed for 2.13, extensive testing has not been done.
+  - implicitely available if `ansible-core` is installed.
+- `ansible-core`: >= 2.18.
+  - Only testing the latest minors between 2.18 and 2.22.
 
 ## Configuration
 
