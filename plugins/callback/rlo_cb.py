@@ -293,9 +293,9 @@ class CallbackModule(CallbackBase):
         self._transformer_sanitizer_callback = get_transform_callback(self._transformer_sanitizer)
 
         ## From ansible.lib.ansible.utils.display.Display
-        self._deprecations: set[str] = set()
-        self._warnings: set[str] = set()
-        self._errors: set[str] = set()
+        self._handled_deprecations: set[str] = set()
+        self._handled_warnings: set[str] = set()
+        self._handled_errors: set[str] = set()
 
         self._hosts = {}
         self._current_role = None
@@ -620,24 +620,28 @@ class CallbackModule(CallbackBase):
             self._display.prompt        = self._orig_prompt_method
             self._display.prompt_until  = self._orig_prompt_until_method
 
-    ## From ansible.lib.ansible.utils.display.Display
+    def _deduplicate(self, msg: str, messages: set[str]) -> bool:
+        if not self._is_deduplicated(msg, messages):
+            messages.add(msg)
+            return False
+        return True
+
     @staticmethod
-    def _deduplicate(msg: str, messages: set[str]) -> bool:
+    def _is_deduplicated(msg: str, messages: set[str]) -> bool:
         if msg in messages:
             return True
-        messages.add(msg)
         return False
 
     def _display_deprecated(self, deprecated):
-        if not self._deduplicate(deprecated, self._deprecations):
+        if not self._deduplicate(deprecated, self._handled_deprecations):
             self._log(f"[rlo.display.deprecated][DEPRECATED]: {cleanup_log_msg(deprecated)}[/rlo.display.deprecated]")
 
     def _display_warning(self, warning):
-        if not self._deduplicate(warning, self._warnings):
+        if not self._deduplicate(warning, self._handled_warnings):
             self._log(f"[rlo.display.warning][WARNING]: {cleanup_log_msg(warning)}[/rlo.display.warning]")
 
     def _display_error(self, error):
-        if not self._deduplicate(error, self._errors):
+        if not self._deduplicate(error, self._handled_errors):
             self._log(f"[rlo.display.error][ERROR]: {cleanup_log_msg(error)}[/rlo.display.error]")
 
     def _is_terminal_actually_interactive(self):
@@ -664,10 +668,14 @@ class CallbackModule(CallbackBase):
 
     def _task_has_sublogging(self, task_result):
         result = get_tr_result(task_result)
-        return \
-            ('warnings'     in result and result['warnings'])     or \
-            ('deprecations' in result and result['deprecations']) or \
-            ('exception'    in result and result["exception"] != UNAVAILABLE_TRACEBACK)
+
+        new_deprecations = self._get_new_deprecations(task_result)
+        new_warnings = self._get_new_warnings(task_result)
+
+        has_sublogging = ('exception' in result and result["exception"] != UNAVAILABLE_TRACEBACK) or \
+            (len(new_deprecations) != 0) or (len(new_warnings) != 0)
+
+        return has_sublogging
 
     def _should_log_task(self, task_result, status):
         # The run is verbose enough (-vv)
@@ -743,6 +751,55 @@ class CallbackModule(CallbackBase):
                 self.get_option('rlo_print_exceptions') or \
                 self._run_is_verbose(2)
 
+    # TODO: Smarter display of deprecations, for both versions
+    def _get_deprecation_message(self, task_result, deprecation):
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            return deprecation.event.msg
+        else:
+            return deprecation.get("msg", "RLO: No deprecation message provided.")
+
+    def _get_new_deprecations(self, task_result):
+        new_deprecations = []
+
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            for deprecation in task_result.deprecations:
+                msg = self._get_deprecation_message(task_result, deprecation)
+                if not self._is_deduplicated(msg, self._handled_deprecations):
+                    new_deprecations.append(deprecation)
+        else:
+            result = get_tr_result(task_result)
+            if 'deprecations' in result and result['deprecations']:
+                for deprecation in result['deprecations']:
+                    msg = self._get_deprecation_message(task_result, deprecation)
+                    if not self._is_deduplicated(msg, self._handled_deprecations):
+                        new_deprecations.append(deprecation)
+
+        return new_deprecations
+
+    def _get_warning_message(self, task_result, warning):
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            return warning.event.msg
+        else:
+            return warning
+
+    def _get_new_warnings(self, task_result):
+        new_warnings = []
+
+        if LooseVersion(ansible_version) >= LooseVersion("2.19"):
+            for warning in task_result.warnings:
+                msg = self._get_warning_message(task_result, warning)
+                if not self._is_deduplicated(msg, self._handled_warnings):
+                    new_warnings.append(warning)
+        else:
+            result = get_tr_result(task_result)
+            if 'warnings' in result and result['warnings']:
+                for warning in result['warnings']:
+                    msg = self._get_warning_message(task_result, warning)
+                    if not self._is_deduplicated(msg, self._handled_warnings):
+                        new_warnings.append(warning)
+
+        return new_warnings
+
     # Specifically "override" Ansible's provided method.
     def _handle_warnings_and_exception(self, task_result):
         if LooseVersion(ansible_version) >= LooseVersion("2.19"):
@@ -752,14 +809,12 @@ class CallbackModule(CallbackBase):
 
     # TODO: Print traceback and chain provided by the Summary-s, with config
     # There's a lot of interesting informations to use (https://github.com/ansible/ansible/blob/faf51b520e527c8fdd0ab81653cf81f25a3fc6d6/lib/ansible/module_utils/_internal/_messages.py#L60)
-    # TODO: Print the rest of a `deprecation` object, not just its `msg`.
     def _handle_warnings_and_exception_after_typed_result(self, task_result):
-        for warning in task_result.warnings:
-            self._display_warning(warning.event.msg)
+        for deprecation in self._get_new_deprecations(task_result):
+            self._display_deprecated(self._get_deprecation_message(task_result, deprecation))
 
-        # TODO: Smarter display of deprecations
-        for deprecation in task_result.deprecations:
-            self._display_deprecated(deprecation.event.msg)
+        for warning in self._get_new_warnings(task_result):
+            self._display_warning(self._get_warning_message(task_result, warning))
 
         # TODO: There is *so much* to handle there
         if task_result.exception:
@@ -774,15 +829,17 @@ class CallbackModule(CallbackBase):
     def _handle_warnings_and_exception_before_typed_result(self, task_result):
         result = get_tr_result(task_result)
 
-        if 'warnings' in result and result['warnings']:
-            for warning in result['warnings']:
-                self._display_warning(warning)
-            del result['warnings']
+        new_deprecations = self._get_new_deprecations(task_result)
+        if new_deprecations:
+            for deprecation in new_deprecations:
+                self._display_deprecated(self._get_deprecation_message(task_result, deprecation))
+            del result["deprecations"]
 
-        if 'deprecations' in result and result['deprecations']:
-            for deprecation in result['deprecations']:
-                self._display_deprecated(deprecation.get("msg", "RLO: No deprecation message provided."))
-            del result['deprecations']
+        new_warnings = self._get_new_warnings(task_result)
+        if new_warnings:
+            for warning in new_warnings:
+                self._display_warning(self._get_warning_message(task_result, warning))
+            del result["warnings"]
 
         if 'exception' in result and result["exception"] != UNAVAILABLE_TRACEBACK:
             exception_str = to_text(result['exception'])
