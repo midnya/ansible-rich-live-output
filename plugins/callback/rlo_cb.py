@@ -465,6 +465,8 @@ class CallbackModule(CallbackBase):
         self._print()
         self._print(table)
 
+        self._teardown()
+
     @log_exception(LOGGER)
     def v2_playbook_on_no_hosts_matched(self):
         if self.get_option('rlo_display_no_hosts_matched'):
@@ -543,6 +545,7 @@ class CallbackModule(CallbackBase):
 
         # Display.prompt
         # TODO: Find some kind of way to be able to use self._console
+        self._orig_prompt_method = self._display.prompt
         def proxied_prompt(msg: str, private: bool = False) -> str:
             self._live.refresh()
             self._paused = True
@@ -559,6 +562,7 @@ class CallbackModule(CallbackBase):
         # Display.prompt_until
         # TODO: Handle Ctrl-C, like, at all.
         # TODO: Find some kind of way to be able to use self._console
+        self._orig_prompt_until_method = self._display.prompt_until
         def proxied_prompt_until(
                 msg: str,
                 private: bool = False,
@@ -609,6 +613,12 @@ class CallbackModule(CallbackBase):
         self._display.prompt_until = proxied_prompt_until
 
         self._display_was_proxied = True
+
+    def _teardown(self):
+        if self._display_was_proxied:
+            self._display.display       = self._orig_display_method
+            self._display.prompt        = self._orig_prompt_method
+            self._display.prompt_until  = self._orig_prompt_until_method
 
     ## From ansible.lib.ansible.utils.display.Display
     @staticmethod
