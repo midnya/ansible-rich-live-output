@@ -256,6 +256,11 @@ def remove_suffix_from_prompt(msg: str) -> str:
         msg = msg[:-1]
     return msg
 
+def cleanup_log_msg(msg: str) -> str:
+    rstriped = msg.rstrip("\n")
+    escaped = escape(rstriped)
+    return escaped
+
 UNAVAILABLE_TRACEBACK="(traceback unavailable)"
 
 # TODO: Refacto this terrible code inside the CallbackModule itself, if possible.
@@ -601,13 +606,13 @@ class CallbackModule(CallbackBase):
         self._display_was_proxied = True
 
     def _display_deprecated(self, deprecated):
-        self._log(f"[rlo.display.deprecated][DEPRECATED]: {escape(deprecated)}[/rlo.display.deprecated]")
+        self._log(f"[rlo.display.deprecated][DEPRECATED]: {cleanup_log_msg(deprecated)}[/rlo.display.deprecated]")
 
     def _display_warning(self, warning):
-        self._log(f"[rlo.display.warning][WARNING]: {escape(warning)}[/rlo.display.warning]")
+        self._log(f"[rlo.display.warning][WARNING]: {cleanup_log_msg(warning)}[/rlo.display.warning]")
 
     def _display_error(self, error):
-        self._log(f"[rlo.display.error][ERROR]: {escape(error)}[/rlo.display.error]")
+        self._log(f"[rlo.display.error][ERROR]: {cleanup_log_msg(error)}[/rlo.display.error]")
 
     def _is_terminal_actually_interactive(self):
         ## From ansible.utils.display.Display.prompt_until
@@ -721,6 +726,7 @@ class CallbackModule(CallbackBase):
 
     # TODO: Print traceback and chain provided by the Summary-s, with config
     # There's a lot of interesting informations to use (https://github.com/ansible/ansible/blob/faf51b520e527c8fdd0ab81653cf81f25a3fc6d6/lib/ansible/module_utils/_internal/_messages.py#L60)
+    # TODO: Print the rest of a `deprecation` object, not just its `msg`.
     def _handle_warnings_and_exception_after_typed_result(self, task_result):
         for warning in task_result.warnings:
             self._display_warning(warning.event.msg)
