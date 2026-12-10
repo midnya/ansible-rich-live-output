@@ -292,6 +292,11 @@ class CallbackModule(CallbackBase):
         self._transformer_sanitizer = init_transformer("ansible_collections.midnya.rlo.plugins.module_utils.transformers", "Sanitizer")
         self._transformer_sanitizer_callback = get_transform_callback(self._transformer_sanitizer)
 
+        ## From ansible.lib.ansible.utils.display.Display
+        self._deprecations: set[str] = set()
+        self._warnings: set[str] = set()
+        self._errors: set[str] = set()
+
         self._hosts = {}
         self._current_role = None
         self._last_printed_role = None
@@ -605,13 +610,24 @@ class CallbackModule(CallbackBase):
 
         self._display_was_proxied = True
 
+    ## From ansible.lib.ansible.utils.display.Display
+    @staticmethod
+    def _deduplicate(msg: str, messages: set[str]) -> bool:
+        if msg in messages:
+            return True
+        messages.add(msg)
+        return False
+
     def _display_deprecated(self, deprecated):
+        self._deduplicate(deprecated, self._deprecations)
         self._log(f"[rlo.display.deprecated][DEPRECATED]: {cleanup_log_msg(deprecated)}[/rlo.display.deprecated]")
 
     def _display_warning(self, warning):
+        self._deduplicate(warning, self._warnings)
         self._log(f"[rlo.display.warning][WARNING]: {cleanup_log_msg(warning)}[/rlo.display.warning]")
 
     def _display_error(self, error):
+        self._deduplicate(error, self._errors)
         self._log(f"[rlo.display.error][ERROR]: {cleanup_log_msg(error)}[/rlo.display.error]")
 
     def _is_terminal_actually_interactive(self):
